@@ -1,55 +1,66 @@
 package main
 
 import (
+	"bufio"
 	"fmt"
 	"log"
+	"net"
 	"os"
+	"strings"
 	"time"
-
-	"github.com/heltonmarx/goami/ami"
 )
 
 func main() {
+
 	host := "127.0.0.1:5038"
 	user := "gouser"
 	pass := "gouserpass"
 
-	uuid, _ := ami.GetUUID()
-
-	logFile, err := os.OpenFile("asterisk_events.log", os.O_APPEND|os.O_CREATE|os.O_WRONLY, 0644)
+	conn, err := net.Dial("tcp", host)
 	if err != nil {
-		log.Fatal("Could not open log file:", err)
+		log.Fatal("Connection error:", err)
 	}
-	defer logFile.Close()
+	defer conn.Close()
 
-	socket, err := ami.NewSocket(host)
+	login := fmt.Sprintf("Action: Login\r\nUsername: %s\r\nSecret: %s\r\nEvents: on\r\n\r\n", user, pass)
+
+	_, err = conn.Write([]byte(login))
 	if err != nil {
-		log.Fatal("Socket error:", err)
+		log.Fatal("Login send error:", err)
 	}
 
-	_, err = ami.Login(socket, user, pass, "system,call,log,verbose,agent,user,config,dtmf,reporting,cdr,dialplan", uuid)
+	fmt.Println("Connected to Asterisk AMI. Waiting for events...")
+
+	file, err := os.OpenFile("asterisk_events.log", os.O_APPEND|os.O_CREATE|os.O_WRONLY, 0644)
 	if err != nil {
-		log.Fatal("Login error:", err)
+		log.Fatal("File error:", err)
 	}
-	fmt.Println("Connected to Asterisk AMI. Logging events...")
+	defer file.Close()
+
+	reader := bufio.NewReader(conn)
 
 	for {
-		event, err := ami.Events(socket, user, pass)
+		line, err := reader.ReadString('\n')
 		if err != nil {
-			fmt.Println("Error receiving event:", err)
+			log.Println("Read error:", err)
+			continue
+		}
+
+		line = strings.TrimSpace(line)
+
+		if line == "" {
 			continue
 		}
 
 		timestamp := time.Now().Format("2006-01-02 15:04:05")
-		entry := fmt.Sprintf("[%s] Event: %v\n", timestamp, event)
+
+		entry := fmt.Sprintf("[%s] %s\n", timestamp, line)
 
 		fmt.Print(entry)
-		if _, err := logFile.WriteString(entry); err != nil {
-			log.Println("Error writing to file:", err)
-		}
+		file.WriteString(entry)
 
-		if event["Event"] == "Cdr" {
-			fmt.Println(">>> CDR RECEIVED! Check the log for details.")
+		if strings.Contains(line, "Event: Cdr") {
+			fmt.Println(">>> CDR EVENT RECEIVED!")
 		}
 	}
 }
